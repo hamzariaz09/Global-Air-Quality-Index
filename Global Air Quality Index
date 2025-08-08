@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Live AQI Map — WAQI</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    html, body, #map { height: 100%; margin: 0; padding: 0; }
+    #legend {
+      background: white;
+      padding: 8px;
+      border-radius: 6px;
+      box-shadow: 0 1px 6px rgba(0,0,0,0.2);
+      font-family: Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+    .status-box {
+      background: rgba(255,255,255,0.95);
+      padding: 6px 8px;
+      border-radius: 6px;
+      font-family: Arial, sans-serif;
+      font-size: 13px;
+      box-shadow: 0 1px 6px rgba(0,0,0,0.15);
+      max-width: 200px;
+    }
+    @media (max-width: 600px) {
+      .status-box { font-size: 12px; max-width: 150px; }
+      #legend { font-size: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const WAQI_BASE = 'https://api.waqi.info/map/bounds/';
+    const WAQI_TOKEN = 'e938459c263bd3492c262d5dccdc0e5335bd1e9a';
+    const REFRESH_MS = 5 * 60 * 1000; // refresh every 5 min
+
+    const map = L.map('map').setView([20, 0], 2);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+
+    const markers = L.layerGroup().addTo(map);
+
+    const statusControl = L.control({ position: 'topright' });
+    statusControl.onAdd = function () {
+      const div = L.DomUtil.create('div', 'status-box');
+      div.id = 'aq-status';
+      div.innerHTML = 'Loading…';
+      return div;
+    };
+    statusControl.addTo(map);
+
+    function setStatus(text) {
+      document.getElementById('aq-status').innerHTML = text;
+    }
+
+    function escapeHtml(s) {
+      if (!s && s !== 0) return '';
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function aqiToColor(aqi) {
+      if (aqi <= 50) return '#00e400';
+      if (aqi <= 100) return '#ffff00';
+      if (aqi <= 150) return '#ff7e00';
+      if (aqi <= 200) return '#ff0000';
+      if (aqi <= 300) return '#8f3f97';
+      return '#7e0023';
+    }
+
+    async function loadAndPlot() {
+      try {
+        const bounds = map.getBounds();
+        const url = `${WAQI_BASE}?token=${WAQI_TOKEN}&latlng=${bounds.getSouth()},${bounds.getWest()},${bounds.getNorth()},${bounds.getEast()}`;
+        
+        setStatus('Fetching AQI data…');
+        markers.clearLayers();
+
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error('API error ' + resp.status);
+
+        const data = await resp.json();
+        if (!data.data || !data.data.length) {
+          setStatus('No AQI data returned');
+          return;
+        }
+
+        let count = 0;
+        data.data.forEach(station => {
+          const lat = station.lat;
+          const lon = station.lon;
+          const aqi = parseInt(station.aqi);
+          if (!lat || !lon || isNaN(aqi)) return;
+
+          const color = aqiToColor(aqi);
+          const marker = L.circleMarker([lat, lon], {
+            radius: 7,
+            fillColor: color,
+            color: '#222',
+            weight: 0.6,
+            opacity: 1,
+            fillOpacity: 0.9
+          });
+
+          marker.bindPopup(`
+            <strong>${escapeHtml(station.station.name)}</strong><br/>
+            <b>AQI:</b> ${aqi}<br/>
+            <b>Dominant pollutant:</b> ${escapeHtml(station.dominentpol || 'N/A')}
+          `);
+
+          marker.addTo(markers);
+          count++;
+        });
+
+        setStatus(`Plotted ${count} stations. Last update: ${new Date().toLocaleTimeString()}`);
+      } catch (err) {
+        console.error('Failed to load WAQI data', err);
+        setStatus('Error fetching AQI data');
+      }
+    }
+
+    // Legend
+    const legend = L.control({position: 'bottomright'});
+    legend.onAdd = function() {
+      const div = L.DomUtil.create('div', '');
+      div.id = 'legend';
+      div.innerHTML = `
+        <strong>AQI Levels</strong><br/>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#00e400;margin-right:6px;border:1px solid #666;"></span>Good (0–50)</div>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#ffff00;margin-right:6px;border:1px solid #666;"></span>Moderate (51–100)</div>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#ff7e00;margin-right:6px;border:1px solid #666;"></span>Unhealthy for SG (101–150)</div>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#ff0000;margin-right:6px;border:1px solid #666;"></span>Unhealthy (151–200)</div>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#8f3f97;margin-right:6px;border:1px solid #666;"></span>Very Unhealthy (201–300)</div>
+        <div><span style="display:inline-block;width:14px;height:14px;background:#7e0023;margin-right:6px;border:1px solid #666;"></span>Hazardous (301+)</div>
+      `;
+      return div;
+    };
+    legend.addTo(map);
+
+    // Load when map moves or zooms
+    map.on('moveend', loadAndPlot);
+
+    // Initial load + periodic refresh
+    loadAndPlot();
+    setInterval(loadAndPlot, REFRESH_MS);
+  </script>
+</body>
+</html>
